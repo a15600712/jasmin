@@ -13,7 +13,7 @@ Require Import
   lea_proof
   psem
   psem_facts
-  sem_one_varmap.
+  one_varmap.
 Require Import
   linearization
   it_linearization_proof

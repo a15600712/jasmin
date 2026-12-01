@@ -36,7 +36,6 @@ this semantics explicitly kills these variables before executing the correspondi
 
 The semantics also ensures some properties:
 
- - No for loop
  - Calls to “rastack” functions are annotated with free variables
  - The sp_rsp local variable always hold the pointer to the top of the stack
  - The sp_rip local variable is assumed to hold the pointer to the static global data
@@ -100,6 +99,7 @@ Definition ra_valid fd (k: Sv.t) : bool :=
   | RAreg ra _ =>
     [&& ra != vgd, ra != vrsp & ~~ Sv.mem ra k ]
   | RAnone => true
+  | RAhwstack _ => true
   end.
 
 Definition set_RSP m vm : Vm.t :=
@@ -147,6 +147,16 @@ Definition isem_while_round (c1 : cmd) (e : pexpr) (c2 : cmd) (s : Sv.t * estate
 Definition isem_while_loop (c1 : cmd) (e:pexpr) (c2: cmd) (s : Sv.t * estate) :
     itree E (Sv.t * estate) :=
   ITree.iter (isem_while_round c1 e c2) s.
+
+Definition isem_for_round (oi : option var_i) (c : cmd) (w : Z)
+  (k : Sv.t * estate -> itree E (Sv.t * estate)) (s : Sv.t * estate) :
+    itree E (Sv.t * estate) :=
+  s' <- iresult (init_iteration (wdb := true) s.2 oi w);;
+  s <- isem_cmd_ c (s.1, s');; k s.
+
+Definition isem_for_loop (oi : option var_i) (c : cmd) (ls : list Z)
+  : Sv.t * estate -> itree E (Sv.t * estate) :=
+  foldr (isem_for_round oi c) (fun s => Ret s) ls.
 
 End SEM_C.
 
@@ -268,7 +278,11 @@ with isem_ir (p : sprog) (i : instr_r) (s : estate) : itree E (Sv.t * estate) :=
     Ret (Sv.union fs.1 (fd_tmp_call p fn), kill_tmp_call p fn fs.2)
 
   | Cassert _ => Exception.throw ErrSemUndef
-  | Cfor _ _ => Exception.throw ErrSemUndef
+
+  | Cfor fi c =>
+    rn <- isem_fi (p_globs p) fi s;;
+    let oi := iterator_of_fi fi in
+    isem_for_loop isem_i p oi c rn (sv_of_ovar_i oi, s)
   end.
 
 Definition isem_cmd (p:sprog) c s :=
@@ -385,7 +399,13 @@ Proof.
     + by move=> *; apply F_throw.
     + move=> e c1 c2 hc1 hc2 s; rewrite interp_bind F_iresult; apply eqit_bind; first reflexivity.
       by move=> []; [apply hc1 | apply hc2].
-    + by move=> *; apply F_throw.
+    + move=> fi c hc s.
+      rewrite /isem_fi interp_bind F_iresult; apply eqit_bind; first reflexivity.
+      move=> rn; move: (sv_of_ovar_i (iterator_of_fi fi), s).
+      elim: rn => /= [ | w ws ih] ks; first by rewrite interp_ret; reflexivity.
+      rewrite /isem_for_round interp_bind F_iresult; apply eqit_bind; first reflexivity.
+      move=> s'; rewrite interp_bind hc; apply eqit_bind; first reflexivity.
+      exact: ih.
     + move=> al c e iiw c' hc hc' s.
       rewrite /isem_while_loop; apply interp_iter'_eutt => s1.
       rewrite /isem_while_round !interp_bind hc; apply eqit_bind; first reflexivity.
@@ -438,7 +458,13 @@ Proof.
   + by move=> *; apply F_throw.
   + move=> e c1 c2 hc1 hc2 s; rewrite interp_bind F_iresult; apply eqit_bind; first reflexivity.
     by move=> []; [apply hc1 | apply hc2].
-  + by move=> *; apply F_throw.
+  + move=> fi c hc s.
+    rewrite /isem_fi interp_bind F_iresult; apply eqit_bind; first reflexivity.
+    move=> rn; move: (sv_of_ovar_i (iterator_of_fi fi), s).
+    elim: rn => /= [ | w ws ih] ks; first by rewrite interp_ret; reflexivity.
+    rewrite /isem_for_round interp_bind F_iresult; apply eqit_bind; first reflexivity.
+    move=> s'; rewrite interp_bind hc; apply eqit_bind; first reflexivity.
+    exact: ih.
   + move=> al c e iiw c' hc hc' s.
     rewrite /isem_while_loop; apply interp_iter'_eutt => s1.
     rewrite /isem_while_round !interp_bind hc; apply eqit_bind; first reflexivity.
