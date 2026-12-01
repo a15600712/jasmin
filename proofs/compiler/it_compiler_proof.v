@@ -16,7 +16,6 @@ Require Import
   psem_facts
   core_logics
   relational_logic
-  sem_one_varmap
   linear
   linear_sem
   it_sems_one_varmap

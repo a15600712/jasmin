@@ -231,11 +231,9 @@ lang/relational_logic.v
 lang/safety_common.v
 lang/safety_cond.v
 lang/safety_cond_facts.v
-lang/sem_one_varmap.v
 lang/sem_op_total.v
 lang/sem_op_typed.v
 lang/sem_op_typed_facts.v
-lang/sem_one_varmap_facts.v
 lang/sem_params.v
 lang/sem_type.v
 lang/sha256.v
@@ -263,6 +261,8 @@ toEC/for_to_while.v
 toEC/for_to_while_proof.v
 toEC/normalize_calls.v
 toEC/normalize_calls_proof.v
+toEC/toec_cast.v
+toEC/toec_cast_proof.v
 toEC/toec_for.v
 toEC/toec_for_proof.v
 toEC/toec_prog.v
