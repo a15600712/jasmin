@@ -1,0 +1,47 @@
+/* BN.GFMUL.4: GF(16) multiply of the 64 nibbles of x by a scalar nibble of y
+   (selected by MOD1), or lane by lane (VV). The polynomial is in MOD0 bits 3:0.
+   The form is part of the intrinsic name:
+   - the accumulation, none, ACC or ACCH (add to that register), ACC_Z or
+     ACCH_Z (zero it first);
+   - the mode, none (scalar y[MOD1]), INC (then MOD1 += 1) or VV (lane by lane).
+   ACC/ACCH forms write their accumulator and ACC/ACCH (not _Z) forms read it;
+   INC forms write MOD. */
+
+export
+fn bn_gfmul4(reg u256 x y seed) -> reg u256 {
+    reg u32 w;
+    reg u256 mod r t acc acch;
+
+    mod = #BN_MODW(seed);
+    w = 0x3;
+    mod = #MOD0W(mod, w);
+    w = 0;
+    mod = #MOD1W(mod, w);
+
+    r = #BN_GFMUL4(x, y, mod);
+    t, mod = #BN_GFMUL4_INC(x, y, mod); r ^= t;
+    t = #BN_GFMUL4_VV(x, y, mod); r ^= t;
+
+    t, acc = #BN_GFMUL4_ACC_Z(x, y, mod); r ^= t;
+    t, acc = #BN_GFMUL4_ACC(x, y, mod, acc); r ^= t;
+    t, acc, mod = #BN_GFMUL4_ACC_Z_INC(x, y, mod); r ^= t;
+    t, acc, mod = #BN_GFMUL4_ACC_INC(x, y, mod, acc); r ^= t;
+    t, acc = #BN_GFMUL4_ACC_Z_VV(x, y, mod); r ^= t;
+    t, acc = #BN_GFMUL4_ACC_VV(x, y, mod, acc); r ^= t;
+
+    t, acch = #BN_GFMUL4_ACCH_Z(x, y, mod); r ^= t;
+    t, acch = #BN_GFMUL4_ACCH(x, y, mod, acch); r ^= t;
+    t, acch, mod = #BN_GFMUL4_ACCH_Z_INC(x, y, mod); r ^= t;
+    t, acch, mod = #BN_GFMUL4_ACCH_INC(x, y, mod, acch); r ^= t;
+    t, acch = #BN_GFMUL4_ACCH_Z_VV(x, y, mod); r ^= t;
+    t, acch = #BN_GFMUL4_ACCH_VV(x, y, mod, acch); r ^= t;
+
+    // Read back the accumulators and MOD.
+    t = #BN_ACCR(acc);
+    r ^= t;
+    t = #BN_ACCHR(acch);
+    r ^= t;
+    t = #BN_MODR(mod);
+    r ^= t;
+    return r;
+}

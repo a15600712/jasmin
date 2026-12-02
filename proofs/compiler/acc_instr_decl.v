@@ -441,6 +441,49 @@ Instance eqTC_mulv_lane_reg : eqTypeC mulv_lane_reg :=
 
 Canonical mulv_lane_reg_eqType := ceqT_eqType (ceqT := eqTC_mulv_lane_reg).
 
+(* GF(16) vector multiply [BN.GFMUL.4]: accumulator and scalar selection. *)
+#[only(eqbOK)] derive
+Variant gfmul_acc :=
+| GFAnone   (* The destination gets the products; no accumulator. *)
+| GFAacc    (* [.acc]: the products are XORed into ACC; the destination gets ACC. *)
+| GFAacch   (* [.acch]: the same with ACCH. *)
+| GFAaccz   (* [.acc.z]: as [.acc], with ACC zeroed first. *)
+| GFAacchz  (* [.acch.z]: as [.acch], with ACCH zeroed first. *)
+.
+
+#[export]
+Instance eqTC_gfmul_acc : eqTypeC gfmul_acc := { ceqP := gfmul_acc_eqb_OK; }.
+
+Canonical gfmul_acc_eqType := ceqT_eqType (ceqT := eqTC_gfmul_acc).
+
+#[only(eqbOK)] derive
+Variant gfmul_mode :=
+| GFMscalar  (* Every lane times nibble MOD1 of the second source. *)
+| GFMinc     (* [.inc]: as [GFMscalar], then MOD1 is incremented (63 wraps to 0). *)
+| GFMvv      (* [.vv]: lane by lane. *)
+.
+
+#[export]
+Instance eqTC_gfmul_mode : eqTypeC gfmul_mode := { ceqP := gfmul_mode_eqb_OK; }.
+
+Canonical gfmul_mode_eqType := ceqT_eqType (ceqT := eqTC_gfmul_mode).
+
+Definition gfmul_acc_to_string (a : gfmul_acc) : string :=
+  match a with
+  | GFAnone => ""
+  | GFAacc => ".ACC"
+  | GFAacch => ".ACCH"
+  | GFAaccz => ".ACC.Z"
+  | GFAacchz => ".ACCH.Z"
+  end.
+
+Definition gfmul_mode_to_string (m : gfmul_mode) : string :=
+  match m with
+  | GFMscalar => ""
+  | GFMinc => ".INC"
+  | GFMvv => ".VV"
+  end.
+
 Definition wreg_of_mulv_lane_reg (lr : mulv_lane_reg) : wide_register :=
   match lr with
   | SW0 => W16
@@ -495,6 +538,7 @@ Variant acc_op : Type :=
 (* Vector multiply by a single lane of [w16] ([SW0]) or [w17] ([SW1]), given
    by an immediate lane index. *)
 | BN_MULV_L of mulv_shape & mulv_acc & mulv_lane_reg
+| BN_GFMUL4 of gfmul_acc & gfmul_mode  (* GF(16) vector multiply [BN.GFMUL.4]. *)
 
 (* Quarter-word multiply and accumulate. *)
 (* TODO_ACC we should parameterize these by the quarterword selectors, such
@@ -582,6 +626,8 @@ Definition acc_op_to_string (op : acc_op) : string :=
   | BN_TRN ts TRNModd => ("BN.TRN2" ++ trn_size_to_string ts)%string
   | BN_MULV sh am => ("BN.MULV" ++ mulv_type_to_string sh am)%string
   | BN_MULV_L sh am _ => ("BN.MULV.L" ++ mulv_type_to_string sh am)%string
+  | BN_GFMUL4 a m =>
+      ("BN.GFMUL4" ++ gfmul_acc_to_string a ++ gfmul_mode_to_string m)%string
   | BN_MULQACC => "BN.MULQACC"
   | BN_MULQACC_Z => "BN.MULQACC.Z"
   | BN_MULQACC_WO _ => "BN.MULQACC.WO"
@@ -709,6 +755,10 @@ Section PP_ASM_OP.
     (* The shift direction is rendered as a [<<]/[>>] operand (see [pp_acc.ml]),
        so the assembly mnemonic only carries the element size. *)
     | BN_SHV vs _ => mk ("BN.SHV" ++ vec_size_to_string vs)%string args
+    (* The Jasmin name has no dot before the field size (see [acc_op_to_string]);
+       the assembly mnemonic does. *)
+    | BN_GFMUL4 a m =>
+        mk ("BN.GFMUL.4" ++ gfmul_acc_to_string a ++ gfmul_mode_to_string m)%string args
     | BN_LID _ => mk "BN.LID" args
     | BN_SID _ => mk "BN.SID" args
     | BN_MOVR _ _ => mk "BN.MOVR" args
@@ -1849,6 +1899,69 @@ Definition desc_BN_MULV_L
 
 End MULV.
 
+(* [BN.GFMUL.4]: GF(16) multiply of the 64 nibbles of [wrs1] by nibble MOD1 of
+   [wrs2] (or lane by lane for [.vv]); the polynomial is in MOD0 bits 3:0. The
+   meaning is admitted, as for [BN.MULV]; the ACC simulator tests it. *)
+Section GFMUL.
+
+(* Sources: [wrs1], [wrs2], MOD, and the accumulator for [.acc]/[.acch]. *)
+Definition gfmul_tin (a : gfmul_acc) : seq ltype :=
+  match a with
+  | GFAacc | GFAacch => [:: lword256; lword256; lword256; lword256 ]
+  | _ => [:: lword256; lword256; lword256 ]
+  end.
+
+Definition gfmul_acc_in (a : gfmul_acc) : seq arg_desc :=
+  match a with
+  | GFAacc => [:: Xreg ACC ]
+  | GFAacch => [:: Xreg ACCH ]
+  | _ => [::]
+  end.
+
+(* Results: the destination, the accumulator when accumulating, MOD for [.inc]. *)
+Definition gfmul_tout (a : gfmul_acc) (m : gfmul_mode) : seq ltype :=
+  lword256 :: (if a is GFAnone then [::] else [:: lword256 ])
+    ++ (if m is GFMinc then [:: lword256 ] else [::]).
+
+Definition gfmul_out (a : gfmul_acc) (m : gfmul_mode) : seq arg_desc :=
+  EXa 0 :: (match a with
+            | GFAnone => [::]
+            | GFAacc | GFAaccz => [:: Xreg ACC ]
+            | GFAacch | GFAacchz => [:: Xreg ACCH ]
+            end)
+    ++ (if m is GFMinc then [:: Xreg MOD ] else [::]).
+
+Definition semi_BN_GFMUL4 (a : gfmul_acc) (m : gfmul_mode) :
+  semi_type (gfmul_tin a) (gfmul_tout a m) :=
+  match a return semi_type (gfmul_tin a) (gfmul_tout a m) with
+  | GFAacc | GFAacch => fun _ _ _ _ => ACC_ADMIT "gfmul4 semantics"
+  | _ => fun _ _ _ => ACC_ADMIT "gfmul4 semantics"
+  end.
+
+Definition desc_BN_GFMUL4 (a : gfmul_acc) (m : gfmul_mode) : instr_desc_t :=
+  {|
+    id_msb_flag := MSB_MERGE;
+    id_tin := gfmul_tin a;
+    id_in := [:: EXa 1; EXa 2; Xreg MOD ] ++ gfmul_acc_in a;
+    id_tout := gfmul_tout a m;
+    id_out := gfmul_out a m;
+    id_semi_total := semi_BN_GFMUL4 a m;
+    id_init := init_all (gfmul_tout a m);
+    id_args_kinds := ak_xreg_xreg_xreg;
+    id_nargs := 3;
+    id_str_jas := pp_s (acc_op_to_string (BN_GFMUL4 a m));
+    id_pp_asm := pp_acc_op (BN_GFMUL4 a m);
+    id_valid := true;
+    id_safe := [::];
+    id_err := ErrSemUndef;
+    id_doit := DOIT; (* TODO_ACC: check *)
+    id_eq_size := ltac:(by case: a; case: m);
+    id_check_dest := ltac:(by case: a; case: m);
+    id_wf := ltac:(by case: a; case: m);
+  |}.
+
+End GFMUL.
+
 (* This is used to read and write [MOD], [ACC] and [ACCH].
    In both reads and writes, there is only one explicit argument (which is an
    input or an output, respectively). *)
@@ -2139,6 +2252,7 @@ Definition desc_acc_op (op : acc_op) : instr_desc_t :=
   | BN_TRN ts m => desc_BN_TRN ts m
   | BN_MULV sh am => desc_BN_MULV sh am
   | BN_MULV_L sh am lr => desc_BN_MULV_L sh am lr
+  | BN_GFMUL4 a m => desc_BN_GFMUL4 a m
   | BN_MULQACC => desc_BN_MULQACC
   | BN_MULQACC_Z => desc_BN_MULQACC_Z
   | BN_MULQACC_WO fg => desc_BN_MULQACC_WO fg
@@ -2279,6 +2393,13 @@ Section PRIM_STRING.
         ; (str_so, prim_acc_mulqacc_so BN_MULQACC_SO)
         ; (str_so_z, prim_acc_mulqacc_so BN_MULQACC_SO_Z) ].
 
+  (* All the accumulation modes and scalar selections of [BN.GFMUL.4]. *)
+  Let bn_gfmul4_prim_string :=
+    let accs := [:: GFAnone; GFAacc; GFAacch; GFAaccz; GFAacchz ] in
+    let modes := [:: GFMscalar; GFMinc; GFMvv ] in
+    [seq (acc_op_to_string (BN_GFMUL4 a m), prim_acc_none (BN_GFMUL4 a m))
+    | a <- accs, m <- modes ].
+
   Definition acc_prim_string : seq (string * prim_constructor acc_op) :=
     Eval vm_compute in
     [seq (replace_dot s, p)
@@ -2289,6 +2410,7 @@ Section PRIM_STRING.
         ++ bn_no_opt_prim_string
         ++ bn_vec_prim_string
         ++ bn_mulv_prim_string
+        ++ bn_gfmul4_prim_string
         ++ bn_mulqacc_prim_string
         ++ bn_lid_prim_string
         ++ bn_sid_prim_string
